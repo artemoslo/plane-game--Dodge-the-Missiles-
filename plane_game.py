@@ -1,10 +1,11 @@
 import pygame
 import math
 import random
+import os
  
 # --- Setup ---
 pygame.init()
-WIDTH, HEIGHT = 1200, 900
+WIDTH, HEIGHT = 1600, 1100
 screen = pygame.display.set_mode((WIDTH, HEIGHT))
 pygame.display.set_caption("Dodge the Missiles!")
 clock = pygame.time.Clock()
@@ -19,6 +20,14 @@ GRAY   = (160, 160, 160)
 RED    = (220, 50,  50)
 YELLOW = (255, 220, 0)
 ORANGE = (255, 140, 0)
+
+# --- Load plane sprite ---
+# The image file must be in the same folder as this script
+script_dir  = os.path.dirname(os.path.abspath(__file__))
+plane_image_orig = pygame.image.load(os.path.join(script_dir, "plane_for_game.png")).convert()
+plane_image_orig.set_colorkey(BLACK)          # black background becomes transparent
+PLANE_SIZE = 80                               # display size in pixels
+plane_image_orig = pygame.transform.scale(plane_image_orig, (PLANE_SIZE, PLANE_SIZE))
  
 # --- Plane state ---
 def reset():
@@ -37,36 +46,63 @@ spawn_delay = 90   # frames between spawns (shrinks over time)
 score = 0
 game_over = False
  
-# --- Draw plane as a triangle pointing in its travel direction ---
+# --- Draw plane using the loaded sprite ---
+# pygame.transform.rotate rotates counter-clockwise, our angle is clockwise → use -angle
 def draw_plane(surface, x, y, angle):
-    rad = math.radians(angle)
-    nose  = ( math.sin(rad) * 22, -math.cos(rad) * 22)
-    left  = (-math.cos(rad) * 11, -math.sin(rad) * 11)
-    right = ( math.cos(rad) * 11,  math.sin(rad) * 11)
-    pts = [
-        (x + nose[0],  y + nose[1]),
-        (x + left[0],  y + left[1]),
-        (x + right[0], y + right[1]),
-    ]
-    pygame.draw.polygon(surface, YELLOW, pts)
-    pygame.draw.polygon(surface, ORANGE, pts, 2)
+    rotated = pygame.transform.rotate(plane_image_orig, -angle)
+    rect    = rotated.get_rect(center=(int(x), int(y)))
+    surface.blit(rotated, rect)
  
-# --- Draw missile ---
-def draw_missile(surface, mx, my):
-    pygame.draw.circle(surface, RED,    (int(mx), int(my)), 8)
-    pygame.draw.circle(surface, ORANGE, (int(mx), int(my)), 8, 2)
- 
+# --- Helper: rotate a local point around center (same system as plane) ---
+def rot_pt(cx, cy, fwd, right, angle):
+    r = math.radians(angle)
+    return (cx + right * math.cos(r) + fwd * math.sin(r),
+            cy + right * math.sin(r) - fwd * math.cos(r))
+
+# --- Draw missile (sleek military design: white body, red tip, dark fins) ---
+def draw_missile(surface, mx, my, angle):
+    def p(fwd, right):
+        return rot_pt(mx, my, fwd, right, angle)
+
+    # Main body — light silver/white, very visible on dark sky
+    body = [p(9, 3), p(9, -3), p(-7, -3), p(-7, 3)]
+    pygame.draw.polygon(surface, (220, 225, 235), body)
+
+    # Red warhead tip
+    tip = [p(9, 3), p(9, -3), p(14, 0)]
+    pygame.draw.polygon(surface, (210, 40, 40), tip)
+
+    # Dark stripe in the middle of body
+    stripe = [p(3, 3), p(3, -3), p(-1, -3), p(-1, 3)]
+    pygame.draw.polygon(surface, (60, 65, 80), stripe)
+
+    # Tail cone — narrowing end
+    cone = [p(-7, 3), p(-7, -3), p(-11, 0)]
+    pygame.draw.polygon(surface, (170, 175, 185), cone)
+
+    # Delta fins — dark, swept back
+    left_fin  = [p(-4,-3), p(-9,-3), p(-11,-9)]
+    right_fin = [p(-4, 3), p(-9, 3), p(-11, 9)]
+    pygame.draw.polygon(surface, (50, 55, 70), left_fin)
+    pygame.draw.polygon(surface, (50, 55, 70), right_fin)
+    pygame.draw.polygon(surface, (30, 35, 50), left_fin,  1)
+    pygame.draw.polygon(surface, (30, 35, 50), right_fin, 1)
+
+    # Crisp outline
+    pygame.draw.polygon(surface, (100, 105, 120), body, 1)
+
 # --- Spawn missile from a random screen edge ---
+# Stores [x, y, angle] — angle updated each frame to face the plane
 def spawn_missile():
     side = random.choice(["top", "bottom", "left", "right"])
     if side == "top":
-        return [float(random.randint(0, WIDTH)), 0.0]
+        return [float(random.randint(0, WIDTH)), 0.0, 0.0]
     elif side == "bottom":
-        return [float(random.randint(0, WIDTH)), float(HEIGHT)]
+        return [float(random.randint(0, WIDTH)), float(HEIGHT), 0.0]
     elif side == "left":
-        return [0.0, float(random.randint(0, HEIGHT))]
+        return [0.0, float(random.randint(0, HEIGHT)), 0.0]
     else:
-        return [float(WIDTH), float(random.randint(0, HEIGHT))]
+        return [float(WIDTH), float(random.randint(0, HEIGHT)), 0.0]
  
 # --- Draw a key cap button ---
 def draw_key(surface, label, x, y, w=38, h=38):
@@ -113,6 +149,41 @@ def draw_hint(surface):
     # "D" key
     draw_key(surface, "D",    cx + 72,  base_y)
  
+# --- Night sky background: generate stars and clouds once ---
+random.seed(42)  # fixed seed so the background is always the same
+
+# Stars: list of (x, y, radius, brightness)
+stars = [
+    (random.randint(0, WIDTH), random.randint(0, HEIGHT),
+     random.choice([1, 1, 1, 2]),
+     random.randint(140, 255))
+    for _ in range(280)
+]
+
+# Clouds: list of (x, y, width, height, alpha) — dark blueish blobs
+clouds = [
+    (random.randint(0, WIDTH), random.randint(0, HEIGHT),
+     random.randint(120, 260), random.randint(40, 80),
+     random.randint(18, 38))
+    for _ in range(10)
+]
+random.seed()  # restore random seed to normal for gameplay
+
+# Pre-draw the background onto a surface so we don't rebuild it every frame
+background = pygame.Surface((WIDTH, HEIGHT))
+background.fill((18, 28, 65))         # dark navy, slightly lighter
+
+# Draw subtle cloud blobs onto background
+for (cx, cy, cw, ch, ca) in clouds:
+    cloud_surf = pygame.Surface((cw, ch), pygame.SRCALPHA)
+    pygame.draw.ellipse(cloud_surf, (30, 45, 80, ca), (0, 0, cw, ch))
+    background.blit(cloud_surf, (cx - cw//2, cy - ch//2))
+
+# Draw stars onto background
+for (sx, sy, sr, sb) in stars:
+    col = (sb, sb, min(sb + 30, 255))  # slightly blue-white
+    pygame.draw.circle(background, col, (sx, sy), sr)
+
 # --- Game loop ---
 running = True
  
@@ -166,6 +237,8 @@ while running:
             if dist != 0:
                 m[0] += (dx / dist) * missile_speed
                 m[1] += (dy / dist) * missile_speed
+                # Update missile angle so nose always faces the plane
+                m[2] = math.degrees(math.atan2(dx, -dy))
  
         # ---- Collision ----
         for m in missiles:
@@ -175,16 +248,11 @@ while running:
         score += 1
  
     # ---- Draw ----
-    screen.fill(BLACK)
- 
-    # Grid
-    for gx in range(0, WIDTH, 50):
-        pygame.draw.line(screen, (20, 20, 20), (gx, 0), (gx, HEIGHT))
-    for gy in range(0, HEIGHT, 50):
-        pygame.draw.line(screen, (20, 20, 20), (0, gy), (WIDTH, gy))
+    # Night sky background (pre-drawn surface with stars and clouds)
+    screen.blit(background, (0, 0))
  
     for m in missiles:
-        draw_missile(screen, m[0], m[1])
+        draw_missile(screen, m[0], m[1], m[2])
  
     draw_plane(screen, plane["x"], plane["y"], plane["angle"])
  
